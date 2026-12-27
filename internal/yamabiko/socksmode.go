@@ -95,6 +95,9 @@ func (d streamDialer) DialContext(ctx context.Context, network, addr string) (ne
 // It runs until parent is done or the inbound fails. ready, when not nil, is
 // called once the inbound is listening, with the address it listens on.
 func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs []*net.UDPAddr, exitNames []string, socksAddr, cfgPath string, ready func(net.Addr)) error {
+	if err := configureHop(&cfg, cfgPath, addrs, exitNames); err != nil {
+		return err
+	}
 	if len(addrs) == 0 {
 		return errors.New("socks-listen needs exits/server (nodes not supported in socks mode yet)")
 	}
