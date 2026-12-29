@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -35,28 +34,36 @@ type PacketFlow interface {
 	// place, or without one the machines of the owner's network are others. It is to
 	// return soon.
 	ChangeSettings(settings string)
+	// MemoryLeft is how many more bytes the system lets this process have, 0 where it does not say.
+	// It is asked often, and is to return at once.
+	MemoryLeft() int64
 }
 
 var tunnel struct {
 	sync.Mutex
 	cancel  context.CancelFunc
 	done    chan struct{}
-	in      chan []byte
+	in      chan *[]byte
 	run     *yamabiko.Tunnel
 	lastErr string
 }
 
 // flowDevice is the adapter as yamabiko.RunTunnel reads and writes it.
 type flowDevice struct {
-	in   chan []byte
+	in   chan *[]byte // the skid buffer of what the system hands over, each from packets
+	last *[]byte      // what ReadPacket gave, its caller's until it reads again
 	flow PacketFlow
 	wake chan struct{} // WakeRead: a read that waits returns now
 }
 
 func (d *flowDevice) ReadPacket() ([]byte, error) {
+	if d.last != nil {
+		packets.Put(d.last)
+		d.last = nil
+	}
 	select {
-	case p := <-d.in:
-		return p, nil
+	case d.last = <-d.in:
+		return *d.last, nil
 	case <-d.wake:
 		return nil, relay.ErrNoPacket
 	}
@@ -105,10 +112,12 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	in := make(chan []byte, 512)
+	in := make(chan *[]byte, 512)
 	tunnel.cancel, tunnel.done, tunnel.in, tunnel.run, tunnel.lastErr = cancel, done, in, nil, ""
 	tunnel.Unlock()
 
+	last := leaveWord(stateDir)
+	stopWatching := watchMemory(flow.MemoryLeft, last.tell)
 	dev := &flowDevice{in: in, flow: flow, wake: make(chan struct{}, 1)}
 	type up struct {
 		settings yamabiko.TunnelSettings
@@ -130,6 +139,8 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 			}
 		}
 		tunnel.Unlock()
+		stopWatching()
+		last.ended()
 		failed <- err
 		close(done)
 	}()
@@ -172,11 +183,17 @@ func InputPacket(packet []byte) {
 	if in == nil {
 		return
 	}
+	b := packets.Get().(*[]byte)
+	*b = append((*b)[:0], packet...) // the caller's bytes are its own again after the call
 	select {
-	case in <- append([]byte(nil), packet...): // the caller's bytes are its own again after the call
+	case in <- b:
 	default:
+		packets.Put(b)
 	}
 }
+
+// packets is room for those of the applications.
+var packets = sync.Pool{New: func() any { b := make([]byte, 0, 1600); return &b }}
 
 // StopTunnel ends the tunnel and returns when it has ended. It does nothing
 // when none is running.
@@ -210,19 +227,49 @@ func TunnelLastError() string {
 // as a local program asks yamabiko's control address: method and target are
 // those of the request ("GET", "/status"; "POST", "/switch?exit=NAME";
 // "POST", "/switch?exit=NAME&lane=LANE"; "GET", "/names"), body its body. No
-// port is opened for this. The answer is JSON: {"status": the HTTP status,
-// "body": the answer's body as text}; with no tunnel running the status is
-// 503.
-func TunnelControl(method, target, body string) string {
+// port is opened for this. With no tunnel running the status is 503.
+func TunnelControl(method, target, body string) *Answer {
 	tunnel.Lock()
 	run := tunnel.run
 	tunnel.Unlock()
-	status, answer := 503, []byte("no tunnel is running")
-	if run != nil {
-		status, answer = run.Control(method, target, []byte(body))
+	if run == nil {
+		return &Answer{503, []byte("no tunnel is running")}
 	}
-	b, _ := json.Marshal(map[string]any{"status": status, "body": string(answer)})
-	return string(b)
+	return answerOf(run, method, target, body)
+}
+
+// Answer is what was answered: the HTTP status, and the body.
+type Answer struct {
+	Status int
+	Body   []byte
+}
+
+func answerOf(of *yamabiko.Tunnel, method, target, body string) *Answer {
+	status, answer := of.Control(method, target, []byte(body))
+	return &Answer{status, answer}
+}
+
+var settings struct {
+	sync.Mutex
+	path string
+	of   *yamabiko.Tunnel
+}
+
+// Settings asks about the configuration that the application keeps in the file at path, or has it
+// changed, as TunnelControl asks a tunnel: "/config", "/config/fields" (what a form has), "/subscription",
+// "/nodes" (each server tried), "/switch?exit=NAME" and "&lane=LANE" (what is chosen for the next start),
+// and "/qr". It is answered in the calling process, with a tunnel running in another or none: it derives
+// the keys of the passwords, which a VPN service has not the memory for. One that runs is given what has
+// changed by TunnelControl("POST", "/take", the configuration), and the keys before that (PrimeKeys); what
+// that says is what of it waits for the next start, as "settings" of "/status" does.
+func Settings(path, method, target, body string) *Answer {
+	settings.Lock()
+	if settings.of == nil || settings.path != path {
+		settings.path, settings.of = path, yamabiko.Settings(path)
+	}
+	of := settings.of
+	settings.Unlock()
+	return answerOf(of, method, target, body)
 }
 
 // FirstConfig is a configuration made from what a person has pasted: the links of
@@ -269,16 +316,4 @@ func PrimeKeys(keys string) error {
 		out[password] = key
 	}
 	return yamabiko.PrimeKeys(out)
-}
-
-// SetMemoryLimit tells the Go runtime how much memory this process is to keep
-// within, in megabytes: it then collects sooner as that is neared. A VPN
-// service is stopped by the system when it passes its allowance, so it gives a
-// figure some way under that. Zero or less sets no limit.
-func SetMemoryLimit(megabytes int) {
-	if megabytes <= 0 {
-		debug.SetMemoryLimit(1<<63 - 1)
-		return
-	}
-	debug.SetMemoryLimit(int64(megabytes) << 20)
 }

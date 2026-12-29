@@ -52,8 +52,9 @@ class MachinesView extends StatefulWidget {
   /// Goes to this machine's own service.
   final VoidCallback onHere;
 
-  /// As of [Beginning].
-  final String? line;
+  /// As of [Beginning]; a share that is opened where this machine is in a
+  /// network is asked about as one that is pasted there.
+  final (String, bool)? line;
   final VoidCallback? onTaken;
 
   /// The pages of another machine's yamabiko.
@@ -93,6 +94,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
         _net = n;
         _error = null;
       });
+      _receive();
       final can = n.here?.can ?? const {};
       for (final m in n.all) {
         if (!n.there.contains(m.id)) continue;
@@ -109,6 +111,26 @@ class _MachinesViewState extends State<MachinesView> with Follow {
       if (mounted) setState(() => _error = '$e');
       return null;
     }
+  }
+
+  @override
+  void didUpdateWidget(MachinesView old) {
+    super.didUpdateWidget(old);
+    if (widget.line != old.line) _receive();
+  }
+
+  /// Asks about a line that came while this machine is in a network.
+  void _receive() {
+    final n = _net, line = widget.line;
+    if (line == null || n == null || n.state != 'in') return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.line != line) return;
+      widget.onTaken?.call();
+      showDialog<void>(
+          context: context,
+          builder: (_) =>
+              ReceiveDialog(widget.api, n.here!.name, line: line.$1));
+    });
   }
 
   /// Asks what there is on a machine, unless it was just now.
@@ -231,7 +253,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
           onBack: back);
     }
     return ListView(
-        padding: const EdgeInsets.fromLTRB(28, 0, 28, 28),
+        padding: EdgeInsets.fromLTRB(context.side, 0, context.side, 28),
         children: [
           BarHeading(tr('My machines'),
               trailing: n == null || n.state != 'in'
@@ -252,8 +274,9 @@ class _MachinesViewState extends State<MachinesView> with Follow {
               'coming' => [
                   _alone(
                       tr('Joining …'),
-                      tr('An invitation is for one machine and valid for a day. If '
-                          'this one fails, request another.'),
+                      lostWord(n.lost) ??
+                          tr('An invitation is for one machine and valid for '
+                              'a day. If this one fails, request another.'),
                       tr('Cancel'),
                       waits: true)
                 ],
@@ -313,9 +336,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(title,
                   style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: context.ink)),
+                      fontSize: 16, fontWeight: heavy, color: context.ink)),
               const SizedBox(height: 3),
               Text(about,
                   style: TextStyle(
@@ -410,7 +431,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                     ? Text(JourneyLine.ms(m.rttMs),
                         style: TextStyle(
                             fontSize: 25,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: heavy,
                             fontFeatures: const [FontFeature.tabularFigures()],
                             color: context.ink))
                     : Text(tr('Offline'), style: small),
@@ -421,15 +442,18 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                       'late' => tr('This share was used, has expired or was '
                           'withdrawn.'),
                       'off' => s.error,
-                      _ => tr('Connecting …'),
+                      _ => lostWord(s.lost) ?? tr('Connecting …'),
                     },
-                    style: TextStyle(fontSize: 14, color: context.inkSoft))
+                    maxLines: 3,
+                    style: TextStyle(
+                        fontSize: lostWord(s.lost) == null ? 14 : 12,
+                        color: context.inkSoft))
                 : Text(m.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         fontSize: 17,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: heavy,
                         letterSpacing: 0.3,
                         color: there ? context.ink : context.inkFaint)),
             Wrap(children: [
@@ -460,7 +484,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
         ),
         if (m != null && there)
           Padding(
-            padding: const EdgeInsets.fromLTRB(_Strip.width + _far, 0, 12, 11),
+            padding: EdgeInsets.fromLTRB(_Strip.width + _far, 0, 12, 11),
             child: ThingsRow(m.name, [
               ...?things,
               // What it cannot say itself: another port, or one behind it.
@@ -472,8 +496,9 @@ class _MachinesViewState extends State<MachinesView> with Follow {
     ]);
   }
 
-  static const double _far = 88, _plates = 158, _tall = 56;
-  double get _more => _net?.admits ?? false ? 110 : 30;
+  static const double _plates = 158, _tall = 56;
+  double get _far => context.narrow ? 62 : 88;
+  double get _more => _net?.admits ?? false ? (context.narrow ? 40 : 110) : 30;
 
   Widget _heads() {
     final on = Theme.of(context).colorScheme.onPrimary;
@@ -486,7 +511,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
       padding: const EdgeInsets.only(top: 5, bottom: 5),
       child: _cells(
           const SizedBox(),
-          head('${tr('Round trip')} ms'),
+          head(context.narrow ? 'ms' : '${tr('Round trip')} ms'),
           head(tr('Machine')),
           const SizedBox(),
           head(tr('Networks behind it')),
@@ -529,6 +554,10 @@ class _MachinesViewState extends State<MachinesView> with Follow {
     final small =
         TextStyle(fontSize: 11.5, height: 1.3, color: context.inkSoft);
     final managed = here || seen != null && seen.problem.isEmpty && there;
+    void dialog(Widget d) =>
+        showDialog<void>(context: context, builder: (_) => d);
+    void share() => dialog(ShareDialog(widget.api, n, m, things));
+    void edit() => dialog(MachineDialog(widget.api, n, m));
     return Material(
       key: ValueKey('machine:${m.name}'),
       color: at.isOdd
@@ -566,11 +595,17 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                 here
                     ? const SizedBox()
                     : !there
-                        ? Text(tr('Offline'), style: small)
+                        ? Tooltip(
+                            message: lostWord(m.lost) ?? '',
+                            child: Text(
+                                m.lost == 'routers'
+                                    ? tr('No direct way')
+                                    : tr('Offline'),
+                                style: small))
                         : Text(way == null ? '–' : JourneyLine.ms(way.rttMs),
                             style: TextStyle(
                                 fontSize: 25,
-                                fontWeight: FontWeight.w800,
+                                fontWeight: heavy,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures()
                                 ],
@@ -585,7 +620,7 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                           style: TextStyle(
                               fontSize: 17,
                               height: 1.2,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: heavy,
                               letterSpacing: 0.3,
                               color: there ? context.ink : context.inkFaint)),
                       Text(
@@ -621,40 +656,49 @@ class _MachinesViewState extends State<MachinesView> with Follow {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: small),
-                Row(children: [
-                  if (n.admits)
-                    IconButton(
-                        key: ValueKey('share:${m.name}'),
-                        tooltip: tr('Share what is on it'),
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        onPressed: () => showDialog<void>(
-                            context: context,
-                            builder: (_) =>
-                                ShareDialog(widget.api, n, m, things)),
-                        icon: Icon(Icons.group_add_outlined,
-                            color: context.inkFaint)),
-                  if (n.admits)
-                    IconButton(
-                        key: ValueKey('edit:${m.name}'),
+                n.admits && context.narrow
+                    ? PopupMenuButton<VoidCallback>(
+                        key: ValueKey('more:${m.name}'),
                         tooltip: tr('Edit or remove'),
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        onPressed: () => showDialog<void>(
-                            context: context,
-                            builder: (_) => MachineDialog(widget.api, n, m)),
-                        icon:
-                            Icon(Icons.edit_outlined, color: context.inkFaint)),
-                  if (managed)
-                    Icon(Icons.chevron_right,
-                        size: 20, color: context.inkFaint),
-                ]),
+                        icon: Icon(Icons.more_vert,
+                            size: 20, color: context.inkFaint),
+                        onSelected: (does) => does(),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                              value: share,
+                              child: Text(tr('Share what is on it'))),
+                          PopupMenuItem(
+                              value: edit, child: Text(tr('Edit or remove'))),
+                        ],
+                      )
+                    : Row(children: [
+                        if (n.admits) ...[
+                          IconButton(
+                              key: ValueKey('share:${m.name}'),
+                              tooltip: tr('Share what is on it'),
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: share,
+                              icon: Icon(Icons.group_add_outlined,
+                                  color: context.inkFaint)),
+                          IconButton(
+                              key: ValueKey('edit:${m.name}'),
+                              tooltip: tr('Edit or remove'),
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: edit,
+                              icon: Icon(Icons.edit_outlined,
+                                  color: context.inkFaint)),
+                        ],
+                        if (managed)
+                          Icon(Icons.chevron_right,
+                              size: 20, color: context.inkFaint),
+                      ]),
               ),
             ),
             if (there && things.isNotEmpty)
               Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(_Strip.width + _far, 0, 12, 11),
+                  padding: EdgeInsets.fromLTRB(_Strip.width + _far, 0, 12, 11),
                   child: ThingsRow(m.name, things, given: {
                     for (final g in n.guests.expand((g) => g.only))
                       if (g.of == m.name)

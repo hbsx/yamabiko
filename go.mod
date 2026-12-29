@@ -3,16 +3,18 @@ module github.com/AFK-in-RL/yamabiko
 go 1.27.5
 
 require (
-	github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e
-	golang.org/x/net v0.60.0
-	golang.org/x/sys v0.50.0
+	github.com/AFK-in-RL/tsubasa v1.313.70
+	github.com/yuin/gopher-lua v1.1.2
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
 	github.com/google/btree v1.1.3 // indirect
-	github.com/sagernet/gvisor v0.0.0-20250811.0-sing-box-mod.1 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
+	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.3 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc // indirect
 	golang.org/x/time v0.16.0 // indirect
 )
 
-replace github.com/AFK-in-RL/tsubasa => github.com/hbsx/tsubasa v1.0.0-rc.3.0.20261227084014-4d42650d6c61
+replace github.com/AFK-in-RL/tsubasa => github.com/hbsx/tsubasa v1.0.0-rc.3.0.20261229124502-779a0aec79d6

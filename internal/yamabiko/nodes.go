@@ -5,8 +5,8 @@ package yamabiko
 import (
 	"fmt"
 	"net/http"
-	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,8 +15,6 @@ import (
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/subscribe"
-	"github.com/AFK-in-RL/yamabiko/internal/approute"
-	"github.com/AFK-in-RL/yamabiko/internal/names"
 )
 
 const maxConfiguredNodes = 4096
@@ -162,61 +160,6 @@ func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
 	return nodeBuild{Cfg: cfg, Addr: n.Server}
 }
 
-// appPolicy is the policy of [apps], whose lists count where it is enabled, and
-// of the rules about addresses, which need no [apps].
-func appPolicy(d *conf.Doc, addrRules []string) (*approute.Policy, error) {
-	p := approute.NewPolicy(nil, nil, nil)
-	if d.Bool("apps.enabled", false) {
-		p = approute.NewPolicy(d.Strs("apps.direct"), d.Strs("apps.smart"), d.Strs("apps.proxy"))
-	}
-	return p, applyRules(p, addrRules)
-}
-
-// applyRules loads the rules about addresses into a policy, one per line:
-// "cidr,8.8.8.0/24,direct" sends a destination range to a bucket. The rules
-// about names (domain, suffix, keyword, list) are the names desk's, and are
-// passed over here.
-func applyRules(p *approute.Policy, raw []string) error {
-	for _, line := range raw {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || names.IsNameRule(ruleKind(line)) {
-			continue
-		}
-		parts := strings.SplitN(line, ",", 3)
-		if len(parts) != 3 {
-			return fmt.Errorf("route rule %q must be type,value,bucket", line)
-		}
-		val := strings.TrimSpace(parts[1])
-		b, ok := parseBucket(strings.TrimSpace(parts[2]))
-		if !ok {
-			return fmt.Errorf("route rule %q has invalid bucket %q", line, strings.TrimSpace(parts[2]))
-		}
-		switch strings.ToLower(strings.TrimSpace(parts[0])) {
-		case "cidr", "ip-cidr", "ip":
-			pfx, err := netip.ParsePrefix(val)
-			if err != nil {
-				return fmt.Errorf("route rule %q has invalid CIDR %q", line, val)
-			}
-			p.AddCIDRRule(pfx, b)
-		default:
-			return fmt.Errorf("route rule %q has invalid type %q", line, strings.TrimSpace(parts[0]))
-		}
-	}
-	return nil
-}
-
-func parseBucket(s string) (approute.Bucket, bool) {
-	switch strings.ToLower(s) {
-	case "direct":
-		return approute.Direct, true
-	case "smart":
-		return approute.Smart, true
-	case "proxy":
-		return approute.Proxy, true
-	}
-	return approute.Proxy, false
-}
-
 // mergeNodeURIs appends fetched node URIs to existing, de-duplicating by URI so
 // re-importing a subscription doesn't pile up duplicates. Order is preserved
 // (existing first, then new arrivals).
@@ -283,16 +226,11 @@ func startOnNode(cfgPath, name string) (note string, code int, err error) {
 	if err != nil {
 		return "", http.StatusInternalServerError, err
 	}
-	nodes, err := nodesFromDoc(d)
-	if err != nil {
+	if _, err := nodesFromDoc(d); err != nil {
 		return "", http.StatusInternalServerError, err
 	}
-	found := goesInside(name) || name == "" && noExit(d)
-	for _, n := range nodes {
-		if n.Name == name {
-			found = true
-		}
-	}
+	all, _, _ := checkTargets(d) // the nodes, or without any the exits
+	found := goesInside(name) || name == "" && noExit(d) || slices.ContainsFunc(all, func(n subscribe.Node) bool { return n.Name == name })
 	if !found {
 		return "", http.StatusBadRequest, fmt.Errorf("unknown exit %s", name)
 	}

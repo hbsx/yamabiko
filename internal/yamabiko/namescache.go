@@ -14,11 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -171,6 +171,7 @@ func openCache(key, sealed []byte) ([]byte, error) {
 // namesCache keeps a desk's findings in a file.
 type namesCache struct {
 	data, keyPath string
+	mu            sync.Mutex // of the next, which another configuration changes
 	fingerprint   string
 	exits         atomic.Pointer[func() string] // cacheFile.Exits as it is now
 	saved         uint64                        // what Remember said at the last save
@@ -183,6 +184,15 @@ func (c *namesCache) from(exits func() string) {
 	}
 }
 
+// of says what the findings depend on from now on.
+func (c *namesCache) of(fingerprint string) {
+	if c != nil {
+		c.mu.Lock()
+		c.fingerprint = fingerprint
+		c.mu.Unlock()
+	}
+}
+
 func (c *namesCache) where() string {
 	if exits := c.exits.Load(); exits != nil {
 		return (*exits)()
@@ -192,9 +202,7 @@ func (c *namesCache) where() string {
 
 // startExits is exitsOf as a run of d begins.
 func startExits(d *conf.Doc, exits []string) string {
-	lanes, _ := lanesFromDoc(d)
-	at := map[string]string{}
-	maps.Copy(at, lanes)
+	at, _ := lanesFromDoc(d) // validated
 	if nodes, err := nodesFromDoc(d); err == nil && len(nodes) > 0 {
 		n, _ := pickNode(nodes, configActive(d))
 		exits = []string{n.Name}
@@ -203,16 +211,16 @@ func startExits(d *conf.Doc, exits []string) string {
 		exits = []string{start}
 	}
 	if len(exits) > 0 {
-		at[defaultLane] = exits[0]
+		at[defaultLane] = exits[:1]
 	}
 	return exitsOf(at)
 }
 
-// exitsOf says which exit each lane is set to, the default one's under "".
-func exitsOf(lanes map[string]string) string {
+// exitsOf says which exits each lane is set to, the default one's under "".
+func exitsOf(lanes map[string]laneExits) string {
 	var out []string
-	for lane, exit := range lanes {
-		out = append(out, lane+"="+exit)
+	for lane, exits := range lanes {
+		out = append(out, lane+"="+strings.Join(exits, "|"))
 	}
 	sort.Strings(out)
 	return strings.Join(out, "\n")
@@ -258,7 +266,10 @@ func (c *namesCache) save(desk *names.Desk, force bool) error {
 	if !force && learned == c.saved {
 		return nil
 	}
-	plain, err := json.Marshal(cacheFile{Fingerprint: c.fingerprint, Exits: c.where(), Saved: time.Now().UTC(), Memory: m})
+	c.mu.Lock()
+	of := c.fingerprint
+	c.mu.Unlock()
+	plain, err := json.Marshal(cacheFile{Fingerprint: of, Exits: c.where(), Saved: time.Now().UTC(), Memory: m})
 	if err != nil {
 		return err
 	}

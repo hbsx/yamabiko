@@ -1,10 +1,10 @@
 # UDP port hopping
 
-This branch extends upstream v313.05. It pins the [Tsubasa relay implementation](https://github.com/hbsx/tsubasa/commit/4d42650d6c6187756beeb7a0fc250973c4d0737b) in go.mod. Go 1.27.5 or newer can build the client from this checkout alone.
+This branch extends upstream v313.70. It pins the [Tsubasa relay implementation](https://github.com/hbsx/tsubasa/commit/779a0aec79d67d2fbf7d31cfe4321781928d7334) in go.mod. Go 1.27.5 or newer can build the client from this checkout alone.
 
 ```sh
 go mod download
-go build -trimpath -ldflags "-X github.com/AFK-in-RL/tsubasa/version.Version=313.05-hop.wide" ./cmd/yamabiko
+go build -trimpath -ldflags "-X github.com/AFK-in-RL/tsubasa/version.Version=313.70-hop.wide" ./cmd/yamabiko
 ```
 
 For the SOCKS/HTTP proxy with a UDP tunnel, put `yamabiko-hop.json` next to `yamabiko.toml` and restart the core. Example for an exit named `demo` on a documentation-only address:
